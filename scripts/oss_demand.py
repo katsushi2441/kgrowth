@@ -20,9 +20,10 @@ def q(a):
         rows += x
         if len(x) < 25000: return n, dims, typ, rows
 jobs = [(n, s, d, t) for n, s in SITES.items() for d, t in ((["page"], "web"), (["page"], "video"), (["page", "query"], "web"))]
+(W / f"kgrowth/outputs/oss_demand_{date.today():%Y%m%d}").mkdir(parents=True, exist_ok=True)
 out = {"days": days, "end": str(date.today()), "rows": []}
 for n, dims, typ, rows in ThreadPoolExecutor(6).map(q, jobs):
     if isinstance(rows, str): print(n, dims, typ, rows); continue
     print(n, "+".join(dims), typ, len(rows), "行 クリック", sum(r["clicks"] for r in rows), "表示", sum(r["impressions"] for r in rows))
     out["rows"].append({"site": n, "dims": dims, "type": typ, "rows": [[*r["keys"], r["clicks"], r["impressions"], round(r["position"], 1)] for r in rows]})
-(W / "kgrowth/outputs/oss_demand_20261225/gsc.json").write_text(json.dumps(out, ensure_ascii=False))
+(W / f"kgrowth/outputs/oss_demand_{date.today():%Y%m%d}/gsc.json").write_text(json.dumps(out, ensure_ascii=False))

@@ -2,7 +2,7 @@
 """oss_demand.py が落とした GSC を OSS 別に集計する。ページの名前（/oss/ の slug・動画と記事の題名）で OSS に割り当てる。"""
 import json, re, glob, collections
 from pathlib import Path
-W=Path(__file__).resolve().parents[2]; O=W/"kgrowth/outputs/oss_demand_20261225"
+W=Path(__file__).resolve().parents[2]; O=sorted((W/"kgrowth/outputs").glob("oss_demand_*"))[-1]
 g=json.loads((O/"gsc.json").read_text())
 cat={}
 for f in ("oss-catalog-harvested","oss-catalog"):
