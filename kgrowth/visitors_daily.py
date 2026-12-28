@@ -306,7 +306,7 @@ def send(subject: str, body: str) -> None:
     m["From"] = e["SMTP_FROM"]
     m["To"] = to
     with smtplib.SMTP_SSL(e["SMTP_HOST"], int(e.get("SMTP_PORT", 465)), context=ssl.create_default_context(), timeout=60) as s:
-        s.login(e["SMTP_USER"], e["SMTP_PASS"])
+        s.login(e["SMTP_FROM"], e["SMTP_PASSWORD"])
         s.sendmail(e["SMTP_FROM"], [to], m.as_string())
 
 
