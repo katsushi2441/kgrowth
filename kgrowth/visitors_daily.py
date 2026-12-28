@@ -158,6 +158,131 @@ def _simpletrack_day(day: str) -> dict:
     return out
 
 
+# ---------- 人の判定（st_hit・2026-12-28 夜から） ----------
+HUMAN_REMOTE = "/exb_tags/data"  # heteml の公開フォルダの外。<ホスト>/human-YYYY-MM-<uid>.log
+
+
+def _sync_human(months: list[str]) -> dict:
+    """人の判定の記録を、増えた分だけ取る。"""
+    e = _env()
+    base = ST_DIR / "human"
+    base.mkdir(parents=True, exist_ok=True)
+    state_p = base / "state.json"
+    state = json.loads(state_p.read_text()) if state_p.exists() else {}
+    got = {}
+    f = ftplib.FTP(e["FTP_HOST"], timeout=120)
+    f.login(e["FTP_USER"], e["FTP_PASS"])
+    f.encoding = "utf-8"
+    try:
+        hosts = [x.rsplit("/", 1)[-1] for x in f.nlst(HUMAN_REMOTE)]
+        for host in hosts:
+            if host.startswith("."):
+                continue
+            try:
+                names = [x.rsplit("/", 1)[-1] for x in f.nlst(f"{HUMAN_REMOTE}/{host}")]
+            except ftplib.error_perm:
+                continue
+            for name in names:
+                if not any(name.startswith(f"human-{m}-") for m in months):
+                    continue
+                remote = f"{HUMAN_REMOTE}/{host}/{name}"
+                f.voidcmd("TYPE I")
+                size = f.size(remote)
+                local = base / host / name
+                local.parent.mkdir(parents=True, exist_ok=True)
+                off = state.get(remote, 0) if local.exists() else 0
+                if size < off:
+                    off = 0
+                if off == 0:
+                    local.write_bytes(b"")
+                if size > off:
+                    with open(local, "ab") as out:
+                        f.retrbinary(f"RETR {remote}", out.write, rest=off)
+                got[remote] = size - off
+                state[remote] = size
+    finally:
+        try:
+            f.quit()
+        except Exception:  # noqa: BLE001
+            pass
+    state_p.write_text(json.dumps(state, ensure_ascii=False, indent=1))
+    return got
+
+
+def _source_of(ref: str, url: str, host: str) -> str:
+    """最初に着いたときの参照元を、経路の名前にする。"""
+    rh = _ref_host(ref)
+    try:
+        frag = urllib.parse.urlparse(url).fragment
+    except ValueError:
+        frag = ""
+    if re.search(r"(?:^|&)ref=x-", frag) or rh in X_REF:
+        return "X"
+    for k, name in AI_REF.items():
+        if rh == k or rh.endswith("." + k) or f"utm_source={k}" in url:
+            return name
+    if re.match(r"(www\.)?google\.", rh):
+        return "Google 検索"
+    if "yahoo" in rh:
+        return "Yahoo"
+    if "bing.com" in rh:
+        return "Bing"
+    if "duckduckgo" in rh:
+        return "DuckDuckGo"
+    if not rh:
+        return "直接（ブックマーク・アプリ内など）"
+    if re.search(r"(^|\.)(exbridge\.jp|exdirect\.net|xb4g\.com)$", rh) or rh == "katsushi2441.github.io":
+        return "当社のほかのサイト・サイト内"
+    return "ほかのサイト（" + rh + "）"
+
+
+def _human_day(day: str) -> dict:
+    """その日の、操作のあった人（自動操作の印なし・UA が人）を、サイト・国・経路で数える。
+    訪問者ごとに、その日最初の「表示」の参照元を経路とする。"""
+    mon = day[:7]
+    base = ST_DIR / "human"
+    v = {}  # (host, vid) -> dict
+    for p in sorted(base.glob(f"*/human-{mon}-*.log")):
+        host = p.parent.name
+        with open(p, encoding="utf-8", errors="ignore") as fh:
+            for ln in fh:
+                if not ln.startswith(day):
+                    continue
+                f = [x.strip() for x in ln.split("|")]
+                if len(f) < 10:
+                    continue
+                t, vid, k, tz, lang, wd, sw, url, ref, ua = f[:10]
+                if wd == "1" or not ua or NOT_HUMAN.search(ua):
+                    continue
+                d = v.setdefault((host, vid), {"jp": tz == "Asia/Tokyo", "e": False, "src": None, "tags": set()})
+                if k == "v" and d["src"] is None:
+                    d["src"] = _source_of(ref, url, host)
+                if k == "e":
+                    d["e"] = True
+                try:
+                    m = re.search(r"(?:^|&)ref=(x-[^&]+)", urllib.parse.urlparse(url).fragment)
+                except ValueError:
+                    m = None
+                if m:
+                    d["tags"].add(m.group(1))
+    out = {"sites": collections.defaultdict(lambda: [0, 0, 0]), "src": collections.Counter(), "src_site": collections.defaultdict(collections.Counter),
+           "x_tags": collections.Counter(), "any": bool(v)}
+    for (host, _vid), d in v.items():
+        s = out["sites"][host]
+        s[2] += 1                 # 開いた（操作なしも含む）
+        if d["e"]:
+            if d["jp"]:
+                s[0] += 1         # 操作あり・日本
+                src = d["src"] or "不明"
+                out["src"][src] += 1
+                out["src_site"][src][host] += 1
+                for tg in d["tags"]:
+                    out["x_tags"][tg] += 1
+            else:
+                s[1] += 1         # 操作あり・海外
+    return out
+
+
 # ---------- GA4 ----------
 def _ga4():
     # 鍵は環境変数に入れない（入れると Search Console の gcloud の認証まで GA4 の鍵に変わり 403 になる）
@@ -222,6 +347,7 @@ def build(day: str, gday: str) -> str:
     st = _simpletrack_day(day)
     gsc = _gsc_day(gday)
     ga_g = _ga_google_by_host(gday)
+    hu = _human_day(day)
 
     def src_sum(pred):
         u = e = k = 0
@@ -234,11 +360,45 @@ def build(day: str, gday: str) -> str:
     jp = ga["japan"]
     L.append(f"来た人の日報　{day}（Google 検索だけ {gday}）")
     L.append("")
-    L.append("■ 人の数（GA4・日本から）")
+    L.append(f"■ 本当に来た人（{day}・ページで操作があった人だけ）")
+    if not hu["any"]:
+        L.append("  この日の記録はありません（人の判定は 2026-12-28 の夜から全サイトで始めました）")
+    else:
+        L.append("  スクロール・タップ・キー入力・10秒以上の表示のどれかがあった人。自動操作のブラウザとボットの UA は外す。")
+        L.append("  日本＝ブラウザのタイムゾーンが日本。人数は1日のうちの同じ人を1人と数える（サイトごと）。")
+        tj = sum(x[0] for x in hu["sites"].values()); to = sum(x[1] for x in hu["sites"].values())
+        L.append(f"  合計 日本 {tj:,}人・海外 {to:,}人")
+        for h, (j, o, opened) in sorted(hu["sites"].items(), key=lambda kv: -kv[1][0]):
+            L.append(f"    日本 {j:>5,}人・海外 {o:>4,}人（開いただけも含めると {opened:,}）  {h}")
+        L.append("  どこから来たか（日本・操作のあった人）")
+        for src, n in hu["src"].most_common():
+            sites = "・".join(f"{hh} {nn}" for hh, nn in hu["src_site"][src].most_common(4))
+            L.append(f"    {n:>5,}人  {src}（{sites}）")
+        if hu["x_tags"]:
+            L.append("  X のポストごと（#ref）")
+            for tg, n in hu["x_tags"].most_common(15):
+                L.append(f"    {n:>5,}人  {tg}")
+    L.append("")
+    # サイトごと：数え方が1つ欠けても「来ていない」と見えないよう、Search Console・GA4・simpletrack を必ず並べる
+    ga_host = {h: n for (h,), (n,) in ga["by_host"]}
+    gsc_host = {urllib.parse.urlparse(s).hostname: v for s, v in gsc.items() if isinstance(v, tuple)}
+    hosts = list(dict.fromkeys(list(ST_SITES) + [h for h, v in gsc_host.items() if v[0]] + [h for h, n in ga_host.items() if n >= 5]))
+    L.append("■ サイトごと")
+    L.append(f"  （Google 検索は Search Console の {gday} のクリック・GA4 は {day} の日本からの人・simpletrack は {day} のボットを除いた訪問者）")
+    for h in hosts:
+        g = gsc_host.get(h)
+        gs = f"Google 検索 {g[0]:,}クリック" if g else "Google 検索 —"
+        n = ga_host.get(h, 0)
+        gas = f"GA4 {n:,}人" if n else "GA4 0人（GA4 では数えられていない）"
+        sp = st["people"].get(h)
+        sps = f"simpletrack {sp:,}" if sp is not None else "simpletrack —"
+        L.append(f"  {h}")
+        L.append(f"      {gs}・{gas}・{sps}")
+    L.append("  simpletrack は人のふりをする巡回プログラムも入るので多めに出ます。GA4 は広告ブロックなどで少なめに出ます。")
+    L.append("")
+    L.append("■ GA4 で数えた人（日本から・GA4 のタグがあるページだけ）")
     L.append(f"  {jp[0]:,}人（操作があった訪問 {jp[1]:,}・表示 {jp[2]:,}・キーイベント {jp[3]}）")
     L.append(f"  参考：GA4 の合計は {ga['total']:,}人（ほとんどが中国などの巡回プログラム）")
-    for (h,), (n,) in ga["by_host"][:8]:
-        L.append(f"    {n:>5,}人  {h}")
     L.append("")
     L.append(f"■ Google 検索（Search Console・{gday} の数）")
     tc = 0
@@ -287,11 +447,6 @@ def build(day: str, gday: str) -> str:
             L.append(f"    {len(v):>4}人  {tag}")
     L.append("  X のアプリから開くと参照元が落ちることが多く、ここに出ない分は GA4 の「直接」に入っています。")
     L.append("")
-    L.append(f"■ simpletrack で見た訪問者（{day}・UA でボットを除いた数）")
-    for host, n in st["people"].most_common():
-        L.append(f"  {n:>6,}  {host}")
-    L.append("  （人のふりをする巡回プログラムも入るので、GA4 の日本の数より多く出ます）")
-    L.append("")
     L.append("数え方: kgrowth/kgrowth/visitors_daily.py（GA4 は日本で絞る・Google は Search Console の4日前・X は simpletrack の #ref と参照元）")
     return "\n".join(L) + "\n"
 
@@ -320,6 +475,10 @@ def run(day: str | None = None, mail: bool = True) -> dict:
         got = _sync_simpletrack(months)
     except Exception as e:  # noqa: BLE001 記録が取れなくても GA4 と Search Console の分は送る
         got, note = {}, f"simpletrack の記録を取れませんでした（{str(e)[:80]}）"
+    try:
+        got.update(_sync_human(months))
+    except Exception as e:  # noqa: BLE001
+        note = (note + "\n" if note else "") + f"人の判定の記録を取れませんでした（{str(e)[:80]}）"
     body = build(day, gday)
     if note:
         body = note + "\n\n" + body
