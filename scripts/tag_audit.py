@@ -2,13 +2,13 @@
 """全サイトのページに GA4（G-BP0650KDFR）と simpletrack が入っているかを、サイトマップから抜き出して確かめる（2026-12-28）。
    /usr/bin/python3 scripts/tag_audit.py [1サイトマップあたりの件数=15]
    結果は outputs/tag_audit_<日付>.tsv。パスの最初の階層ごとに、欠けている数を出す。"""
-import re, sys, random, time, collections, urllib.request, concurrent.futures as cf, datetime, pathlib
+import html, re, sys, random, time, collections, urllib.request, concurrent.futures as cf, datetime, pathlib
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 15
 HOSTS = ['https://kurage.exbridge.jp', 'https://exbridge.jp', 'https://www.exdirect.net', 'https://xb4g.com', 'https://kappstore.exbridge.jp', 'https://aixec.exbridge.jp', 'https://proto.exbridge.jp']
 UA = 'Mozilla/5.0 (tag-audit; exbridge)'
 def get(u, t=25):
     try:
-        with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': UA}), timeout=t) as r:
+        with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'}), timeout=t) as r:
             return r.status, r.read().decode('utf-8', 'replace'), r.headers.get('Content-Type', '')
     except Exception as e:
         return getattr(e, 'code', 0), '', ''
@@ -20,7 +20,7 @@ def sitemaps(h):
         u = sm.pop(0)
         if u in seen or len(seen) > 400: continue
         seen.add(u); st, x, _ = get(u, 60)
-        locs = re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', x)
+        locs = [html.unescape(u) for u in re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', x)]
         if '<sitemapindex' in x: sm += locs
         else: out.append((u, locs))
     return out
