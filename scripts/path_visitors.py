@@ -2,6 +2,7 @@
 """ページのまとまり（パス）ごとに、来た人・検索の言葉・流入元を並べる（2026-12-29）。
 
   /usr/bin/python3 kgrowth/scripts/path_visitors.py --host www.exdirect.net --path /mind/ --path /business/ [--days 28]
+  同じ引数に --daily を付けると、昨日と今日を1人ずつ・検索の言葉は4日前の1日だけ
 
 - 来た人と流入元: simpletrack（UA でボットを除く・訪問者ハッシュで数える・その日最初に着いたページの参照元を経路にする）
 - 本当に来た人（操作あり・日本）: 人の判定の記録（2026-12-28 夜から）
@@ -101,6 +102,50 @@ def human(host: str, prefix: str, days: list[str]) -> dict:
     return out
 
 
+def people(host: str, prefix: str, day: str) -> list[dict]:
+    """人の判定の記録から、その日このパスを開いた人を1人ずつ（操作の有無・最初の参照元・見たページの順）。"""
+    v = {}
+    for p in sorted((vd.ST_DIR / "human").glob(f"{host}/human-{day[:7]}-*.log")):
+        with open(p, encoding="utf-8", errors="ignore") as fh:
+            for ln in fh:
+                f = [x.strip() for x in ln.split("|")]
+                if not ln.startswith(day) or len(f) < 10:
+                    continue
+                t, vid, k, tz, _lang, wd, sw, url, ref, ua = f[:10]
+                if wd == "1" or not ua or vd.NOT_HUMAN.search(ua) or not _path_of(url).startswith(prefix):
+                    continue
+                d = v.setdefault(vid, {"vid": vid, "t": t[11:16], "last": "", "tz": tz, "sw": sw, "ua": ua, "e": False, "src": None, "ref": "", "pages": []})
+                d["last"] = t[11:16]
+                if k == "v":
+                    if d["src"] is None:
+                        d["src"], d["ref"] = vd._source_of(ref, url, host), ref
+                        d["frag"] = urllib.parse.urlparse(url).fragment
+                    d["pages"].append(_path_of(url))
+                else:
+                    d["e"] = True
+    return sorted(v.values(), key=lambda d: d["t"])
+
+
+def daily(host: str, prefix: str, days: list[str], gday: str) -> None:
+    """日ごとの人（1人ずつ）と、gday（4日前）だけの検索の言葉。"""
+    print(f"\n===== https://{host}{prefix} =====")
+    for day in days:
+        ps = people(host, prefix, day)
+        real = [d for d in ps if d["e"] and d["tz"] == "Asia/Tokyo"]
+        st = simpletrack(host, prefix, [day])
+        print(f"\n[{day}] 操作あり・日本 {len(real)}人／操作あり・海外 {sum(d['e'] for d in ps) - len(real)}人／開いただけ {sum(not d['e'] for d in ps)}人　（simpletrack {st['people']}人: "
+              + "、".join(f"{k} {n}" for k, n in st["src"].most_common()) + "）")
+        for d in ps:
+            print(f"  {'○' if d in real else '・'} {d['t']}-{d['last']} {d['vid'][:6]} {d['tz']} 幅{d['sw']} 操作{'あり' if d['e'] else 'なし'} | {d['src']} {d['ref'][:140]} {('#' + d.get('frag', '')) if d.get('frag') else ''} | "
+                  + " → ".join(d["pages"][:12]) + (f" ほか{len(d['pages']) - 12}" if len(d["pages"]) > 12 else "") + f" | {d['ua'][:110]}")
+    pg = gsc_rows(host, prefix, gday, gday, "page")
+    q = gsc_rows(host, prefix, gday, gday, "query")
+    print(f"\n[Search Console {gday}] クリック {sum(r['clicks'] for r in pg):.0f}／表示 {sum(r['impressions'] for r in pg):.0f}")
+    for name, rows in (("言葉", q), ("ページ", pg)):
+        for r in sorted(rows, key=lambda r: (-r["clicks"], -r["impressions"]))[:40]:
+            print(f"  {name}: {r['keys'][0].split(host)[-1]}　クリック{r['clicks']:.0f} 表示{r['impressions']:.0f} 順位{r['position']:.1f}")
+
+
 def gsc_rows(host: str, prefix: str, start: str, end: str, dim: str) -> list[dict]:
     saved = os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
     try:
@@ -131,7 +176,10 @@ def main() -> None:
     ap.add_argument("--path", action="append", required=True)
     ap.add_argument("--days", type=int, default=28)
     ap.add_argument("--no-sync", action="store_true")
+    ap.add_argument("--daily", action="store_true", help="日ごとに1人ずつ（既定は昨日と今日）と、4日前だけの検索の言葉")
     a = ap.parse_args()
+    if a.daily and a.days == 28:
+        a.days = 2
     today = dt.datetime.now(vd.JST).date()
     days = [(today - dt.timedelta(days=i)).isoformat() for i in range(a.days - 1, -1, -1)]
     if not a.no_sync:
@@ -140,6 +188,10 @@ def main() -> None:
         vd._sync_human(months)
     gend = (today - dt.timedelta(days=vd.GSC_LAG_DAYS)).isoformat()
     gstart = (today - dt.timedelta(days=vd.GSC_LAG_DAYS + a.days - 1)).isoformat()
+    if a.daily:
+        for prefix in a.path:
+            daily(a.host, prefix, days, gend)
+        return
     for prefix in a.path:
         print(f"\n===== https://{a.host}{prefix}  （{days[0]}〜{days[-1]}）=====")
         st = simpletrack(a.host, prefix, days)
